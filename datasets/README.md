@@ -79,6 +79,12 @@ road-work data.
 
 ## Build sequence data for RNN and LSTM models
 
+Install the Python dependencies from the repository root:
+
+```sh
+python3 -m pip install -r requirements.txt
+```
+
 Run after building the hourly data:
 
 ```sh
@@ -106,7 +112,7 @@ With `--window 24`, the file has 3,422,832 rows.
 ## Split sequence data
 
 ```sh
-python3 split-sequence-dataset.py --train 70 --val 15 --test 15 --pickle datasets/bixi-sequences-fenetre-24h-split.pkl
+python3 split-sequence-dataset.py --train 70 --val 15 --test 15
 ```
 
 The split is chronological by target hour, from oldest to newest. All stations
@@ -119,6 +125,9 @@ The script writes `X_train.csv`, `y_train.csv`, `X_val.csv`, `y_val.csv`,
 y rows share the same `sample_id`. With `--window 24` and 70/15/15, the splits
 have 2,396,450, 485,135, and 485,135 samples. The dropped boundary samples are
 not written.
+
+The RNN notebook uses these split CSV files. It does not need the optional
+pickle output.
 
 `--pickle PATH` is optional. It needs NumPy. It writes one dict with `float32`
 arrays: `X_train`, `X_val`, and `X_test` with shape `(samples, window, 7)`;
