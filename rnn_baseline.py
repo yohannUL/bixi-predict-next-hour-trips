@@ -10,6 +10,7 @@ from torch import Tensor, nn
 
 COUNT_FEATURES = ("arrivees", "departs")
 TARGET_COUNT = 2
+CELLS = {"rnn": nn.RNN, "lstm": nn.LSTM}
 
 
 @dataclass(frozen=True)
@@ -20,8 +21,11 @@ class RNNConfig:
     batch_size: int = 256
     learning_rate: float = 1e-3
     epochs: int = 10
+    cell: str = "rnn"  # "rnn" (vanilla) or "lstm"
 
     def __post_init__(self) -> None:
+        if self.cell not in CELLS:
+            raise ValueError(f"cell must be one of {tuple(CELLS)}.")
         if self.hidden_size < 1:
             raise ValueError("hidden_size must be at least 1.")
         if self.batch_size < 1:
@@ -33,13 +37,13 @@ class RNNConfig:
 
 
 class BixiRNN(nn.Module):
-    """One-layer vanilla RNN with one output for each next-hour count."""
+    """One-layer recurrent network (vanilla RNN or LSTM) with one output for each next-hour count."""
 
     def __init__(self, input_size: int, config: RNNConfig = RNNConfig()) -> None:
         super().__init__()
         if input_size < 1:
             raise ValueError("input_size must be at least 1.")
-        self.rnn = nn.RNN(
+        self.rnn = CELLS[config.cell](
             input_size=input_size,
             hidden_size=config.hidden_size,
             num_layers=1,
@@ -54,6 +58,8 @@ class BixiRNN(nn.Module):
         if inputs.shape[1] < 1:
             raise ValueError("inputs must contain at least one time step.")
         _, hidden = self.rnn(inputs)
+        if isinstance(hidden, tuple):  # LSTM returns (h_n, c_n)
+            hidden = hidden[0]
         return self.output(hidden[-1])
 
 
