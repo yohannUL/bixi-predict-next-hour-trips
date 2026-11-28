@@ -2,6 +2,7 @@
 """Load sequence CSV splits into disk-backed NumPy arrays for RNN training."""
 
 import csv
+import hashlib
 import os
 import re
 import tempfile
@@ -100,6 +101,46 @@ def _aligned_rows(
             yield x_row, y_row
 
 
+def _source_fingerprint(*paths: Path) -> str:
+    """Return a content-based key for the source CSV files."""
+    digest = hashlib.sha256()
+    for path in paths:
+        with path.open("rb") as source_file:
+            for chunk in iter(lambda: source_file.read(1024 * 1024), b""):
+                digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _load_cached_split(
+    x_path: Path,
+    y_path: Path,
+    feature_names: tuple[str, ...],
+    window: int,
+):
+    """Load a matching cache when both arrays have the expected schema."""
+    if not x_path.exists() or not y_path.exists():
+        return None
+
+    x_map = np.load(x_path, mmap_mode="r")
+    y_map = np.load(y_path, mmap_mode="r")
+    if (
+        x_map.dtype != np.float32
+        or y_map.dtype != np.float32
+        or x_map.ndim != 3
+        or x_map.shape[0] == 0
+        or x_map.shape[1:] != (window, len(feature_names))
+        or y_map.shape != (x_map.shape[0], len(TARGET_NAMES))
+    ):
+        raise ValueError(f"Invalid cached arrays for {x_path.stem}.")
+    return SplitData(
+        X=x_map,
+        y=y_map,
+        feature_names=feature_names,
+        target_names=TARGET_NAMES,
+        window=window,
+    )
+
+
 def load_split(
     split_dir: str | Path,
     split: SplitName,
@@ -107,9 +148,10 @@ def load_split(
 ) -> SplitData:
     """Convert one X/y CSV split to float32 .npy memmaps and return read-only maps.
 
-    The CSVs are scanned once to validate row alignment and count samples. A
-    second streaming pass writes the arrays, so their contents do not load into
-    RAM. By default, cache files go into ``<split_dir>/.rnn-cache``.
+    A content-based cache key reuses arrays when both CSVs are unchanged. On a
+    cache miss, the CSVs are scanned to validate row alignment and count samples,
+    then streamed to disk-backed arrays. By default, cache files go into
+    ``<split_dir>/.rnn-cache``.
     """
     if split not in ("train", "val", "test"):
         raise ValueError("split must be 'train', 'val', or 'test'.")
@@ -117,13 +159,19 @@ def load_split(
     split_dir = Path(split_dir)
     x_path, y_path = split_dir / f"X_{split}.csv", split_dir / f"y_{split}.csv"
     x_header, y_header, feature_names, window = _read_headers(x_path, y_path)
+    cache_dir = Path(cache_dir) if cache_dir is not None else split_dir / ".rnn-cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    fingerprint = _source_fingerprint(x_path, y_path)
+    x_path_out = cache_dir / f"X_{split}_{fingerprint}.npy"
+    y_path_out = cache_dir / f"y_{split}_{fingerprint}.npy"
+    cached = _load_cached_split(x_path_out, y_path_out, feature_names, window)
+    if cached is not None:
+        return cached
+
     sample_count = sum(1 for _ in _aligned_rows(x_path, y_path, x_header, y_header))
     if sample_count == 0:
         raise ValueError(f"The {split} split has no samples.")
 
-    cache_dir = Path(cache_dir) if cache_dir is not None else split_dir / ".rnn-cache"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    x_path_out, y_path_out = cache_dir / f"X_{split}.npy", cache_dir / f"y_{split}.npy"
     temporary_paths: list[Path] = []
     x_map = y_map = None
     try:

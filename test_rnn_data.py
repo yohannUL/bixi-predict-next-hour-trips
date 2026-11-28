@@ -46,6 +46,28 @@ class LoadSplitTests(unittest.TestCase):
         np.testing.assert_array_equal(data.X[0], np.arange(14, dtype=np.float32).reshape(2, 7))
         np.testing.assert_array_equal(data.y, [[4, 5], [6, 7]])
 
+    def test_reuses_cache_when_csv_files_are_unchanged(self):
+        first = load_split(self.split_dir, "train")
+        second = load_split(self.split_dir, "train")
+
+        self.assertEqual(first.X.filename, second.X.filename)
+        self.assertEqual(first.y.filename, second.y.filename)
+
+    def test_changed_csv_uses_new_cache_without_replacing_open_maps(self):
+        original = load_split(self.split_dir, "train")
+        y_path = self.split_dir / "y_train.csv"
+        with y_path.open(newline="") as file:
+            rows = list(csv.reader(file))
+        rows[1][1] = "99"
+        with y_path.open("w", newline="") as file:
+            csv.writer(file).writerows(rows)
+
+        updated = load_split(self.split_dir, "train")
+
+        self.assertNotEqual(original.y.filename, updated.y.filename)
+        np.testing.assert_array_equal(original.y[0], [4, 5])
+        np.testing.assert_array_equal(updated.y[0], [99, 5])
+
     def test_rejects_x_y_sample_id_mismatch(self):
         y_path = self.split_dir / "y_train.csv"
         with y_path.open(newline="") as file:
