@@ -29,6 +29,7 @@ class SplitData:
     feature_names: tuple[str, ...]
     target_names: tuple[str, ...]
     window: int
+    source_fingerprint: str | None = None
 
 
 def _validate_feature_header(columns: list[str]) -> tuple[tuple[str, ...], int]:
@@ -116,6 +117,7 @@ def _load_cached_split(
     y_path: Path,
     feature_names: tuple[str, ...],
     window: int,
+    fingerprint: str,
 ):
     """Load a matching cache when both arrays have the expected schema."""
     if not x_path.exists() or not y_path.exists():
@@ -138,6 +140,7 @@ def _load_cached_split(
         feature_names=feature_names,
         target_names=TARGET_NAMES,
         window=window,
+        source_fingerprint=fingerprint,
     )
 
 
@@ -164,7 +167,7 @@ def load_split(
     fingerprint = _source_fingerprint(x_path, y_path)
     x_path_out = cache_dir / f"X_{split}_{fingerprint}.npy"
     y_path_out = cache_dir / f"y_{split}_{fingerprint}.npy"
-    cached = _load_cached_split(x_path_out, y_path_out, feature_names, window)
+    cached = _load_cached_split(x_path_out, y_path_out, feature_names, window, fingerprint)
     if cached is not None:
         return cached
 
@@ -229,4 +232,5 @@ def load_split(
         feature_names=feature_names,
         target_names=TARGET_NAMES,
         window=window,
+        source_fingerprint=fingerprint,
     )

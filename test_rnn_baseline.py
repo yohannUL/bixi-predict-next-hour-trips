@@ -32,6 +32,23 @@ class RNNBaselineTests(unittest.TestCase):
         self.assertEqual(tuple(output.shape), (3, 2))
         self.assertEqual(model.rnn.num_layers, 1)
 
+    def test_model_supports_two_recurrent_layers(self):
+        model = self.BixiRNN(
+            input_size=7,
+            config=self.RNNConfig(hidden_size=8, num_layers=2, dropout=0.1),
+        )
+        output = model(torch.zeros(3, 6, 7))
+
+        self.assertEqual(tuple(output.shape), (3, 2))
+        self.assertEqual(model.rnn.num_layers, 2)
+        self.assertEqual(model.rnn.dropout, 0.1)
+
+    def test_config_rejects_invalid_layer_count_and_dropout(self):
+        with self.assertRaisesRegex(ValueError, "num_layers"):
+            self.RNNConfig(num_layers=0)
+        with self.assertRaisesRegex(ValueError, "dropout"):
+            self.RNNConfig(dropout=1.0)
+
     def test_transforms_counts_and_clamps_negative_predictions(self):
         feature_names = ("arrivees", "departs", "pluie")
         inputs = torch.tensor([[[0.0, 3.0, 1.0]]])

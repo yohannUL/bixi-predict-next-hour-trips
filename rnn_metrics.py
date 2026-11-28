@@ -27,5 +27,18 @@ def count_metrics(actual: np.ndarray, predicted: np.ndarray) -> dict[str, np.nda
         "RMSE": np.sqrt(np.mean(error**2, axis=0)),
         "Exact (%)": np.mean(rounded == actual, axis=0) * 100,
         "Within ±1 (%)": np.mean(np.abs(error) <= 1, axis=0) * 100,
+        "Rounded within ±1 (%)": np.mean(np.abs(rounded - actual) <= 1, axis=0) * 100,
         "Joint exact (%)": float(np.mean(np.all(rounded == actual, axis=1)) * 100),
+        "Zero-target MAE": _subset_mae(actual, predicted, actual == 0),
+        "Nonzero-target MAE": _subset_mae(actual, predicted, actual > 0),
     }
+
+
+def _subset_mae(actual: np.ndarray, predicted: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Return per-target MAE for zero/nonzero targets, or NaN when absent."""
+    values = []
+    for target in range(actual.shape[1]):
+        selected = mask[:, target]
+        values.append(float(np.mean(np.abs(predicted[selected, target] - actual[selected, target])))
+                      if np.any(selected) else float("nan"))
+    return np.asarray(values)

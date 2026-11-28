@@ -4,3 +4,6 @@ __pycache__
 /datasets/*
 !/datasets/README.md
 !/datasets/bixi-stations-heures-mai-aout-2025.csv
+
+# Generated RNN experiment outputs (checkpoints and JSON metrics).
+/results/rnn-optimise/
