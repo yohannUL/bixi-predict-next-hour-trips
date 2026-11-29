@@ -29,6 +29,22 @@ class SplitData:
     feature_names: tuple[str, ...]
     target_names: tuple[str, ...]
     window: int
+    # Target-hour variables (one vector per sample); shape (samples, 0) for older splits.
+    C: np.ndarray | None = None
+    context_names: tuple[str, ...] = ()
+
+
+def _split_header(columns: list[str]) -> tuple[list[str], tuple[str, ...]]:
+    """Separate `<feature>_t-<lag>` sequence columns from the trailing target-hour columns."""
+    sequence_width = 0
+    while sequence_width < len(columns) and _COLUMN_PATTERN.fullmatch(columns[sequence_width]):
+        sequence_width += 1
+    context = tuple(columns[sequence_width:])
+    if any(_COLUMN_PATTERN.fullmatch(column) for column in context):
+        raise ValueError("Sequence columns must come before target-hour columns.")
+    if len(set(context)) != len(context):
+        raise ValueError("Target-hour column names are duplicated.")
+    return columns[:sequence_width], context
 
 
 def _validate_feature_header(columns: list[str]) -> tuple[tuple[str, ...], int]:
@@ -62,7 +78,7 @@ def _validate_feature_header(columns: list[str]) -> tuple[tuple[str, ...], int]:
 
 def _read_headers(
     x_path: Path, y_path: Path
-) -> tuple[list[str], list[str], tuple[str, ...], int]:
+) -> tuple[list[str], list[str], tuple[str, ...], int, tuple[str, ...]]:
     with x_path.open("r", encoding="utf-8-sig", newline="") as x_file:
         x_header = next(csv.reader(x_file), None)
     with y_path.open("r", encoding="utf-8-sig", newline="") as y_file:
@@ -74,8 +90,9 @@ def _read_headers(
         raise ValueError(f"Invalid y header in {y_path}.")
     if tuple(y_header[1:]) != TARGET_NAMES:
         raise ValueError(f"Expected target columns {TARGET_NAMES}; found {tuple(y_header[1:])}.")
-    feature_names, window = _validate_feature_header(x_header[1:])
-    return x_header, y_header, feature_names, window
+    sequence_columns, context_names = _split_header(x_header[1:])
+    feature_names, window = _validate_feature_header(sequence_columns)
+    return x_header, y_header, feature_names, window, context_names
 
 
 def _aligned_rows(
@@ -114,15 +131,18 @@ def _source_fingerprint(*paths: Path) -> str:
 def _load_cached_split(
     x_path: Path,
     y_path: Path,
+    c_path: Path,
     feature_names: tuple[str, ...],
     window: int,
+    context_names: tuple[str, ...],
 ):
-    """Load a matching cache when both arrays have the expected schema."""
-    if not x_path.exists() or not y_path.exists():
+    """Load a matching cache when all arrays have the expected schema."""
+    if not x_path.exists() or not y_path.exists() or not c_path.exists():
         return None
 
     x_map = np.load(x_path, mmap_mode="r")
     y_map = np.load(y_path, mmap_mode="r")
+    c_map = np.load(c_path, mmap_mode="r")
     if (
         x_map.dtype != np.float32
         or y_map.dtype != np.float32
@@ -130,6 +150,8 @@ def _load_cached_split(
         or x_map.shape[0] == 0
         or x_map.shape[1:] != (window, len(feature_names))
         or y_map.shape != (x_map.shape[0], len(TARGET_NAMES))
+        or c_map.dtype != np.float32
+        or c_map.shape != (x_map.shape[0], len(context_names))
     ):
         raise ValueError(f"Invalid cached arrays for {x_path.stem}.")
     return SplitData(
@@ -138,6 +160,8 @@ def _load_cached_split(
         feature_names=feature_names,
         target_names=TARGET_NAMES,
         window=window,
+        C=c_map,
+        context_names=context_names,
     )
 
 
@@ -152,19 +176,25 @@ def load_split(
     cache miss, the CSVs are scanned to validate row alignment and count samples,
     then streamed to disk-backed arrays. By default, cache files go into
     ``<split_dir>/.rnn-cache``.
+
+    ``X`` holds the ``<feature>_t-<lag>`` columns, shape (samples, window,
+    features). ``C`` holds the target-hour columns that follow them, shape
+    (samples, context features); it has zero columns for older splits.
     """
     if split not in ("train", "val", "test"):
         raise ValueError("split must be 'train', 'val', or 'test'.")
 
     split_dir = Path(split_dir)
     x_path, y_path = split_dir / f"X_{split}.csv", split_dir / f"y_{split}.csv"
-    x_header, y_header, feature_names, window = _read_headers(x_path, y_path)
+    x_header, y_header, feature_names, window, context_names = _read_headers(x_path, y_path)
+    sequence_width = window * len(feature_names)
     cache_dir = Path(cache_dir) if cache_dir is not None else split_dir / ".rnn-cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     fingerprint = _source_fingerprint(x_path, y_path)
     x_path_out = cache_dir / f"X_{split}_{fingerprint}.npy"
     y_path_out = cache_dir / f"y_{split}_{fingerprint}.npy"
-    cached = _load_cached_split(x_path_out, y_path_out, feature_names, window)
+    c_path_out = cache_dir / f"C_{split}_{fingerprint}.npy"
+    cached = _load_cached_split(x_path_out, y_path_out, c_path_out, feature_names, window, context_names)
     if cached is not None:
         return cached
 
@@ -175,7 +205,7 @@ def load_split(
     temporary_paths: list[Path] = []
     x_map = y_map = None
     try:
-        for output_path in (x_path_out, y_path_out):
+        for output_path in (x_path_out, y_path_out, c_path_out):
             with tempfile.NamedTemporaryFile(
                 prefix=f".{output_path.stem}.", suffix=".tmp.npy", dir=cache_dir, delete=False
             ) as temporary_file:
@@ -189,6 +219,8 @@ def load_split(
             temporary_paths[1], mode="w+", dtype=np.float32,
             shape=(sample_count, len(TARGET_NAMES)),
         )
+        # The target-hour context is small: keep it in RAM and save it at the end.
+        c_values = np.empty((sample_count, len(context_names)), dtype=np.float32)
         row_count = 0
         for row_count, (x_row, y_row) in enumerate(
             _aligned_rows(x_path, y_path, x_header, y_header), start=1
@@ -196,15 +228,14 @@ def load_split(
             if row_count > sample_count:
                 raise ValueError("The split gained rows while it was being loaded.")
             try:
-                x_values = np.asarray(x_row[1:], dtype=np.float32).reshape(
-                    window, len(feature_names)
-                )
+                values = np.asarray(x_row[1:], dtype=np.float32)
                 y_values = np.asarray(y_row[1:], dtype=np.float32)
             except ValueError as error:
                 raise ValueError(f"Invalid numeric value at CSV row {row_count + 1}.") from error
-            if not np.isfinite(x_values).all() or not np.isfinite(y_values).all():
+            if not np.isfinite(values).all() or not np.isfinite(y_values).all():
                 raise ValueError(f"Non-finite numeric value at CSV row {row_count + 1}.")
-            x_map[row_count - 1] = x_values
+            x_map[row_count - 1] = values[:sequence_width].reshape(window, len(feature_names))
+            c_values[row_count - 1] = values[sequence_width:]
             y_map[row_count - 1] = y_values
         if row_count != sample_count:
             raise ValueError("The split lost rows while it was being loaded.")
@@ -215,6 +246,9 @@ def load_split(
         x_map = y_map = None
         os.replace(temporary_paths[0], x_path_out)
         os.replace(temporary_paths[1], y_path_out)
+        with temporary_paths[2].open("wb") as context_file:
+            np.save(context_file, c_values)
+        os.replace(temporary_paths[2], c_path_out)
     finally:
         if x_map is not None:
             del x_map
@@ -229,4 +263,6 @@ def load_split(
         feature_names=feature_names,
         target_names=TARGET_NAMES,
         window=window,
+        C=np.load(c_path_out, mmap_mode="r"),
+        context_names=context_names,
     )

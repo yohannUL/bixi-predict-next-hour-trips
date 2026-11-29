@@ -79,6 +79,42 @@ class LoadSplitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sample_id mismatch"):
             load_split(self.split_dir, "train")
 
+    def test_splits_target_hour_columns_into_context(self):
+        with (self.split_dir / "X_train.csv").open("w", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(("sample_id", *self.feature_columns, "heure_du_jour", "temp_cible"))
+            writer.writerow(("10", *range(14), 8, 21.5))
+            writer.writerow(("11", *range(14, 28), 9, 22.0))
+
+        data = load_split(self.split_dir, "train")
+
+        self.assertEqual(data.X.shape, (2, 2, 7))
+        self.assertEqual(data.context_names, ("heure_du_jour", "temp_cible"))
+        np.testing.assert_array_equal(data.X[1], np.arange(14, 28, dtype=np.float32).reshape(2, 7))
+        np.testing.assert_array_equal(data.C, [[8, 21.5], [9, 22.0]])
+
+    def test_older_splits_have_empty_context(self):
+        data = load_split(self.split_dir, "train")
+        self.assertEqual(data.C.shape, (2, 0))
+        self.assertEqual(data.context_names, ())
+
+    def test_rejects_sequence_column_after_context(self):
+        with (self.split_dir / "X_train.csv").open("w", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(("sample_id", *self.feature_columns[:7], "heure_du_jour", *self.feature_columns[7:]))
+            writer.writerow(("10", *range(7), 8, *range(7, 14)))
+            writer.writerow(("11", *range(14, 21), 9, *range(21, 28)))
+
+        with self.assertRaisesRegex(ValueError, "Sequence columns must come before"):
+            load_split(self.split_dir, "train")
+
+    def test_cached_split_keeps_context(self):
+        first = load_split(self.split_dir, "train")
+        second = load_split(self.split_dir, "train")
+
+        self.assertEqual(first.C.filename, second.C.filename)
+        self.assertEqual(second.C.shape, (2, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

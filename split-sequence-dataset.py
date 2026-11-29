@@ -55,13 +55,16 @@ def split_dataset(
     for hour, name in hour_split.items():
         expected[name] += rows_per_hour[hour]
     feature_header = header[METADATA_COLUMNS:-TARGET_COLUMNS]
-    feature_count = len(feature_header) // window
+    # Colonnes de séquence (<variable>_t-<lag>) d'abord, puis variables de l'heure cible (sans suffixe).
+    sequence_width = sum("_t-" in column for column in feature_header)
+    feature_count = sequence_width // window
+    context_header = feature_header[sequence_width:]
     if pickle_path is not None:
         import numpy as np
 
         arrays = {
             name: (
-                np.empty((expected[name], window * feature_count), dtype=np.float32),
+                np.empty((expected[name], window * feature_count + len(context_header)), dtype=np.float32),
                 np.empty((expected[name], TARGET_COLUMNS), dtype=np.float32),
                 np.empty(expected[name], dtype=np.int64),
             )
@@ -96,11 +99,13 @@ def split_dataset(
 
         data = {
             "feature_names": [column.rsplit("_t-", 1)[0] for column in feature_header[:feature_count]],
+            "context_names": context_header,
             "target_names": header[-TARGET_COLUMNS:],
             "window": window,
         }
         for name, (x_array, y_array, id_array) in arrays.items():
-            data[f"X_{name}"] = x_array.reshape(len(x_array), window, feature_count)
+            data[f"X_{name}"] = x_array[:, :sequence_width].reshape(len(x_array), window, feature_count)
+            data[f"C_{name}"] = x_array[:, sequence_width:]
             data[f"y_{name}"] = y_array
             data[f"ids_{name}"] = id_array
         with pickle_path.open("wb") as pickle_file:

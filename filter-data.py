@@ -140,8 +140,9 @@ def filter_metro(directory: Path) -> tuple[Path, int]:
     count = 0
     with source.open("r", encoding="utf-8-sig", newline="") as input_file:
         reader = csv.reader(input_file, delimiter=";")
-        next(reader, None)  # Source description row.
         headers = next(reader, None)
+        if headers and METRO_DATE_COLUMN not in headers:
+            headers = next(reader, None)  # Older files start with a source description row.
         if not headers or METRO_DATE_COLUMN not in headers:
             raise ValueError(f"{source} ne contient pas la colonne {METRO_DATE_COLUMN}.")
         date_index = headers.index(METRO_DATE_COLUMN)

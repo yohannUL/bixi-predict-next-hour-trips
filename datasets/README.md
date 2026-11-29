@@ -11,7 +11,8 @@ Unix milliseconds. The hourly output uses the `America/Montreal` time zone.
 | `DonneesOuvertes2025_010203040506070809101112_filtered_2025-05-01_2025-08-31.csv` | BIXI trip records for the period. |
 | `entraves-travaux-en-cours.csv` | Municipal work records, dates, and coordinates. |
 | `impacts-entraves-travaux-en-cours.csv` | Work impacts linked by work ID. |
-| `Incidents métro.xls` | Metro incident records. Exploratory data only; not used in the BIXI model dataset. |
+| `Incidents métro.xls` | Metro incident records (STM, `https://donneesouvertes.stm.info/fichiers/Incidents%20m%C3%A9tro.csv`, a `;`-separated CSV). Used for `panne_metro_500m`. Older copies start with a description row; `filter-data.py` accepts both formats. |
+| `gtfs_stm.zip` | STM GTFS feed (`https://www.stm.info/sites/default/files/gtfs/gtfs_stm.zip`). Only `stops.txt` is read, for metro station positions and lines. |
 | Meteostat hourly endpoint | `https://data.meteostat.net/hourly/2025/71627.csv.gz`; station `71627` is Montréal–Trudeau Airport. |
 
 ## Filter data
@@ -70,12 +71,33 @@ trips.
 | `arrivees_heure_precedente`, `departs_heure_precedente` | Trip counts from the previous local hour. Empty for the first hour. |
 | `pluie`, `soleil`, `chaud` | Weather flags from the previous UTC hour. |
 | `travaux` | `true` if a work site is within 2 km, active during this hour, and has `load_date` no later than the hour start. Distance uses the Haversine great-circle formula. |
+| `heure_du_jour` | Local hour of the row, 0–23. |
+| `jour_semaine` | Local weekday, 0 = Monday to 6 = Sunday. |
+| `ferie` | `1` on a Québec public holiday in the period: May 19, June 24, July 1. |
+| `temp_cible`, `pluie_mm_cible`, `nuages_cible`, `vent_cible`, `humidite_cible` | Meteostat values for this hour: temperature (°C), precipitation (mm), cloud cover (0–8), wind speed (km/h), relative humidity (%). Empty when missing (the last three hours of August 31). |
+| `travaux_500m` | Number of work sites within 500 m, active during this hour, with `load_date` no later than the hour start. |
+| `panne_metro_500m` | `1` if a metro service interruption overlaps this hour on a line that has a station within 500 m. An interruption is an incident of type `T` that lasts at least 10 minutes (`Heure de reprise` − `Heure de l'incident`), on any cause. |
 | `arrivees_cette_heure`, `departs_cette_heure` | Targets: trip counts in the current hour. |
 
-Metro incidents do not set `travaux`. A future metro feature could identify
-delay, partial service interruption, or station-closure records. Exclude
-unrelated customer and security incidents. Keep this feature separate from
-road-work data.
+The columns from `heure_du_jour` to `panne_metro_500m` describe the hour to
+predict, not the past. Calendar values are always known in advance. The weather,
+work and metro values are the observed ones: a model that uses them assumes a
+perfect forecast, so it measures the largest possible gain from these sources.
+The previous-hour flags `pluie`, `soleil` and `chaud` remain for the realistic,
+lagged version.
+
+Notes on the target-hour weather:
+
+- The Meteostat timestamp is matched to the start of the hour to predict. Among
+  shifts of −2 to +2 hours, this one has the strongest correlation with hourly
+  departures (r = −0.43 between departures, relative to the same hour and day
+  type, and `log1p(prcp)`).
+- Meteostat takes `prcp` for this station from the DWD MOSMIX model, not from a
+  rain gauge: the ECCC airport station publishes no hourly precipitation.
+  Temperature, wind and humidity come from ECCC observations.
+
+Stations are sorted by borough and name, ignoring case, with the exact name as
+a tie-breaker. Two runs on the same inputs produce the same file.
 
 ## Build sequence data for RNN and LSTM models
 
@@ -109,6 +131,13 @@ Features per hour: `arrivees`, `departs`, `pluie`, `soleil`, `chaud`,
 `meteo_manquante` to 1. The previous-hour count columns are not repeated.
 With `--window 24`, the file has 3,422,832 rows.
 
+After the `_t-` columns, each row has the target-hour columns, without a
+suffix: `heure_du_jour`, `jour_semaine`, `ferie`, `temp_cible`,
+`pluie_mm_cible`, `nuages_cible`, `vent_cible`, `humidite_cible`,
+`travaux_500m`, `panne_metro_500m`, and `meteo_cible_manquante`. Missing
+target-hour weather becomes 0 and sets `meteo_cible_manquante` to 1. The
+script stops if the hourly CSV lacks these columns; rebuild it first.
+
 ## Split sequence data
 
 ```sh
@@ -129,10 +158,16 @@ not written.
 The RNN notebook uses these split CSV files. It does not need the optional
 pickle output.
 
+`rnn_data.load_split` returns `X` (sequence columns, `(samples, window, 7)`),
+`C` (target-hour columns, `(samples, 11)`; zero columns for older splits), `y`,
+and the column names. It caches them as `.npy` files in `.rnn-cache` and reuses
+that cache while it is newer than the split CSVs.
+
 `--pickle PATH` is optional. It needs NumPy. It writes one dict with `float32`
 arrays: `X_train`, `X_val`, and `X_test` with shape `(samples, window, 7)`;
-`y_*` with shape `(samples, 2)`; `ids_*` with the `sample_id` values; and
-`feature_names`, `target_names`, and `window`. The file is about 2.2 GB for
+`y_*` with shape `(samples, 2)`; `C_*` with the target-hour columns;
+`ids_*` with the `sample_id` values; and `feature_names`, `context_names`,
+`target_names`, and `window`. The file is about 2.2 GB for
 `--window 24` and needs about the same amount of RAM to load.
 
 Features are not scaled. Fit any scaler on the training data only.
@@ -140,9 +175,15 @@ Features are not scaled. Fit any scaler on the training data only.
 ## Current output counts
 
 The current filtered files contain 8,457,981 BIXI trips, 60 work records,
-57 linked impacts, 1,538 metro incidents, and 2,952 weather hours. The current
-hourly dataset contains 1,169 stations and 3,450,888 station-hour rows. Weather
-is missing for the final three hours of August 31; those cells are empty.
+57 linked impacts, 1,701 metro incidents (STM file downloaded in November 2026;
+an earlier copy had 1,538), and 2,952 weather hours. The current hourly dataset
+contains 1,169 stations and 3,450,888 station-hour rows. Weather is missing for
+the final three hours of August 31; those cells are empty.
+
+In the hourly dataset, 5.1% of rows have at least one work site within 500 m
+(45.1% within 2 km), and 0.63% of rows (21,721 rows, 424 stations) fall during
+a nearby metro interruption. During those hours, departures are 10% above the
+average for the same station, hour, and day type.
 
 ## Visualize hourly data
 
@@ -162,3 +203,55 @@ to the repository's `assets/` directory:
 The conditions chart labels each `chaud` group with the median threshold.
 `chaud=0` means below the median; `chaud=1` means at or above the median.
 `travaux=1` means active works within 2 km.
+
+## Train and compare the LSTM models
+
+```sh
+python3 run-experiments.py
+python3 show-results.py --pluie
+```
+
+`run-experiments.py` trains two LSTM models, three seeds each (0, 1, 2), for 10
+epochs. Both use 32 hidden units, batch 256, and Adam with a learning rate of
+1e-3. Each run keeps the epoch with the lowest validation loss and evaluates it
+once on the test split. About 5 minutes per run on an RTX 3050 GPU.
+
+| Model | Inputs | Output layer |
+| --- | --- | --- |
+| `LSTM_initial` | The seven window features of the first RNN | Linear |
+| `B_prevision` | Window arrivals and departures; target-hour calendar (`heure_du_jour`, `jour_semaine`, `ferie`) and weather with simulated forecast errors | 32-unit ReLU layer |
+
+`B_prevision` combines the LSTM summary of the window with the target-hour
+variables in its output layer. Its weather has simulated errors in all three
+splits, so the model trains and is tested on forecast-like values. The error is
+drawn once per hour and shared by all stations: temperature ±1.5 °C, wind
+±5 km/h, humidity ±8 % (standard deviations), cloud cover ±1.5 oktas (rounded,
+0–8). Rain is missed in 30% of rainy hours, 0.5 mm is announced in 5% of dry
+hours, and rain amounts get a log-normal factor (σ = 0.5). These errors are
+simulated, not taken from archived forecasts.
+
+Target-hour variables are encoded with training statistics only: sine and cosine
+for hour and weekday, a weekend flag, log1p for rain, and standardization for
+the other values. Variable groups are defined in `FEATURE_GROUPS` in
+`rnn_baseline.py`.
+
+Results go to `results/lstm/`:
+
+| File | Content |
+| --- | --- |
+| `experiences.csv` | One row per run, plus the `persistance` (repeat the last hour) and `veille` (same hour the day before) baselines. |
+| `historiques.json` | Training and validation loss per epoch. |
+| `modeles/<model>_graine<seed>.pt` | Selected weights, configuration, and context scaler of each run. |
+
+The CSV has MAE and RMSE per target, the share of exact rounded predictions,
+the share within one trip, and the MAE on dry hours, rainy hours, the hours when
+rain starts or stops, and hours with a nearby metro interruption.
+`show-results.py` prints the mean over seeds.
+
+Current results (test split, mean of three seeds, departures):
+
+| Model | MAE | RMSE | Exact | Within ±1 | MAE when raining (both targets) |
+| --- | --- | --- | --- | --- | --- |
+| `LSTM_initial` | 1.266 | 2.446 | 50.3% | 65.8% | 1.077 |
+| `B_prevision` | 1.204 | 2.336 | 51.6% | 67.0% | 1.013 |
+| Repeat last hour | 1.649 | 3.200 | 46.7% | 66.9% | 1.269 |

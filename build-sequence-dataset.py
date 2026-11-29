@@ -17,6 +17,14 @@ REQUIRED_COLUMNS = {
     "travaux", "arrivees_cette_heure", "departs_cette_heure",
 }
 FEATURES = ("arrivees", "departs", "pluie", "soleil", "chaud", "travaux", "meteo_manquante")
+# Variables de l'heure cible (colonnes du CSV horaire), écrites une fois par séquence, sans suffixe _t-.
+CONTEXT_COLUMNS = (
+    "heure_du_jour", "jour_semaine", "ferie",
+    "temp_cible", "pluie_mm_cible", "nuages_cible", "vent_cible", "humidite_cible",
+    "travaux_500m", "panne_metro_500m",
+)
+TARGET_WEATHER = ("temp_cible", "pluie_mm_cible", "nuages_cible", "vent_cible", "humidite_cible")
+CONTEXT = (*CONTEXT_COLUMNS, "meteo_cible_manquante")
 TARGETS = ("arrivees_suivante", "departs_suivante")
 
 
@@ -40,6 +48,15 @@ def row_features(row: dict[str, str]) -> tuple[int, ...]:
     )
 
 
+def row_context(row: dict[str, str]) -> tuple[str, ...]:
+    """Variables de l'heure cible ; une météo cible absente vaut 0 avec un indicateur."""
+    missing = any(row[column] == "" for column in TARGET_WEATHER)
+    return (
+        *("0" if missing and column in TARGET_WEATHER else row[column] for column in CONTEXT_COLUMNS),
+        str(int(missing)),
+    )
+
+
 def build_sequences(source: Path, output: Path, window: int) -> int:
     """Écrit une ligne par station et heure cible ayant `window` heures précédentes."""
     history: dict[tuple[str, str], deque] = {}
@@ -50,9 +67,12 @@ def build_sequences(source: Path, output: Path, window: int) -> int:
     try:
         with source.open("r", encoding="utf-8-sig", newline="") as input_file:
             reader = csv.DictReader(input_file)
-            missing = REQUIRED_COLUMNS - set(reader.fieldnames or [])
+            missing = (REQUIRED_COLUMNS | set(CONTEXT_COLUMNS)) - set(reader.fieldnames or [])
             if missing:
-                raise ValueError(f"Colonnes requises manquantes : {', '.join(sorted(missing))}")
+                raise ValueError(
+                    f"Colonnes requises manquantes : {', '.join(sorted(missing))}. "
+                    "Reconstruisez le CSV horaire avec build-station-hour-dataset.py."
+                )
             with tempfile.NamedTemporaryFile(
                 mode="w", encoding="utf-8", newline="", dir=output.parent,
                 prefix=f".{output.name}.", suffix=".tmp", delete=False,
@@ -62,7 +82,7 @@ def build_sequences(source: Path, output: Path, window: int) -> int:
                 writer.writerow((
                     "sample_id", "station", "arrondissement", "heure_cible",
                     *(f"{name}_t-{lag}" for lag in range(window - 1, -1, -1) for name in FEATURES),
-                    *TARGETS,
+                    *CONTEXT, *TARGETS,
                 ))
                 for row in reader:
                     if row["heure"] != hour_text:
@@ -78,7 +98,7 @@ def build_sequences(source: Path, output: Path, window: int) -> int:
                     if len(past) == window:
                         writer.writerow((
                             written, key[0], key[1], hour_text,
-                            *chain.from_iterable(past), features[0], features[1],
+                            *chain.from_iterable(past), *row_context(row), features[0], features[1],
                         ))
                         written += 1
                     past.append(features)
