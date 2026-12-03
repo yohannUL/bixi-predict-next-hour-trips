@@ -2,9 +2,8 @@
 """Draw the LSTM result charts (SVG) from the saved runs in results/lstm.
 
 The first six charts follow the RNN charts of the rnn-optimise branch (test MAE, exact and
-within-one rates, learning curves, validation vs test). The others show what is specific to
-the LSTM work: the variable-group study, perfect weather vs simulated forecast, errors by
-weather condition and by hour, and one station's departures over a few days.
+within-one rates, learning curves, validation vs test). The others show errors by weather
+condition and by hour, and one station's departures over a few days.
 
 The saved models are only evaluated on the test split here; nothing is retrained.
 
@@ -42,16 +41,6 @@ LABELS = {
     "veille": "Same hour yesterday",
 }
 COLORS = {"LSTM_initial": "C0", "B_prevision": "C1", "persistance": "0.55"}
-STUDY_LABELS = {
-    "A0": "History only",
-    "A": "History + calendar",
-    "B": "+ exact target-hour weather",
-    "B_decalee": "+ lagged weather (window)",
-    "C": "+ road work",
-    "D": "+ metro outages",
-    "E": "+ everything",
-    "B_prevision": "+ forecast weather (noisy)",
-}
 CONDITIONS = {
     "mae_sec": "Dry hour",
     "mae_pluie": "Rainy hour",
@@ -167,64 +156,6 @@ def plot_validation_vs_test(runs, out, png):
 
 
 # ---------- charts specific to the LSTM work ----------
-
-def plot_variable_study(study, reference, out, png):
-    """Five-epoch study: one variable group added at a time on top of history + calendar."""
-    rows = study[study.epochs == 5].groupby("experience")[["mae_departs", "mae_pluie"]].agg(["mean", "min", "max"])
-    order = ["A0", "A", "B_decalee", "C", "D", "B", "E"]
-    rows = rows.loc[order]
-    y = np.arange(len(order))
-    figure, axes = plt.subplots(1, 2, figsize=(12, 5.5), sharey=True)
-    for axis, metric, title in ((axes[0], "mae_departs", "All test hours (departures)"),
-                                (axes[1], "mae_pluie", "Rainy target hours (both targets)")):
-        mean = rows[(metric, "mean")]
-        error = [mean - rows[(metric, "min")], rows[(metric, "max")] - mean]
-        colors = ["C2" if name in ("B", "E") else "C0" for name in order]
-        axis.barh(y, mean, xerr=error, color=colors, capsize=3)
-        for position, value, top in zip(y, mean, rows[(metric, "max")]):
-            axis.annotate(f"{value:.3f}", (top, position), xytext=(5, 0), textcoords="offset points",
-                          va="center", fontsize=8)
-        axis.axvline(reference[metric], color=COLORS["persistance"], linestyle="--",
-                     label=f"{LABELS['persistance']} ({reference[metric]:.3f})")
-        low = min(mean.min(), reference[metric])
-        axis.set_xlim(low * 0.9, max(mean.max(), reference[metric]) * 1.04)
-        axis.set_title(title)
-        axis.set_xlabel("Test MAE (trips; mean of 3 seeds, min-max; axis does not start at 0)")
-        axis.grid(axis="x", alpha=0.25)
-        axis.legend(loc="lower right", fontsize=8)
-    axes[0].set_yticks(y, [STUDY_LABELS[name] for name in order])
-    axes[0].invert_yaxis()
-    figure.suptitle("Adding data sources: weather at the predicted hour is the only clear gain (5 epochs)")
-    save(figure, out / "lstm-variable-groups", png)
-
-
-def plot_forecast_vs_perfect(study, runs, out, png):
-    """Ten-epoch runs: exact weather (not available in practice) vs a simulated forecast."""
-    ten = study[study.epochs == 10]
-    rows = pd.concat([runs[runs.experience == "LSTM_initial"], ten]).groupby("experience")
-    order = ["LSTM_initial", "A", "B_prevision", "B", "E"]
-    names = {"LSTM_initial": "LSTM\n(7 RNN features)", "A": "History\n+ calendar",
-             "B_prevision": "+ forecast\nweather", "B": "+ exact\nweather", "E": "+ everything\n(exact weather)"}
-    colors = ["C0", "C0", "C1", "0.7", "0.7"]
-    hatches = ["", "", "", "//", "//"]
-    figure, axes = plt.subplots(1, 2, figsize=(12, 5.5))
-    for axis, metric, title in ((axes[0], "mae_departs", "All test hours (departures)"),
-                                (axes[1], "mae_pluie", "Rainy target hours (both targets)")):
-        mean = rows[metric].mean().loc[order]
-        spread = [mean - rows[metric].min().loc[order], rows[metric].max().loc[order] - mean]
-        bars = axis.bar(range(len(order)), mean, yerr=spread, color=colors, capsize=3, edgecolor="0.3")
-        for bar, hatch in zip(bars, hatches):
-            bar.set_hatch(hatch)
-        bar_labels(axis, bars, tops=rows[metric].max().loc[order])
-        axis.set_xticks(range(len(order)), [names[name] for name in order], fontsize=9)
-        axis.set_ylim(mean.min() * 0.9, mean.max() * 1.04)
-        axis.set_title(title)
-        axis.set_ylabel("Test MAE (trips; mean of 3 seeds, min-max)\naxis does not start at 0")
-        axis.grid(axis="y", alpha=0.25)
-    figure.suptitle("Exact weather (hatched) is not known in advance: "
-                    "a simulated forecast keeps about 60% of its gain (10 epochs)")
-    save(figure, out / "lstm-forecast-vs-exact-weather", png)
-
 
 def plot_conditions(summary, out, png):
     names = list(CONDITIONS)
@@ -349,11 +280,6 @@ def main():
     plot_validation_vs_test(runs, args.sortie, args.png)
     plot_conditions(summary, args.sortie, args.png)
 
-    study_path = args.resultats / "etude-variables.csv"
-    if study_path.exists():
-        study = pd.read_csv(study_path)
-        plot_variable_study(study, reference, args.sortie, args.png)
-        plot_forecast_vs_perfect(study, runs, args.sortie, args.png)
 
     if not args.sans_predictions:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

@@ -21,9 +21,7 @@ FEATURE_GROUPS = {
     "meteo_cible": ((), ("temp_cible", "pluie_mm_cible", "nuages_cible", "vent_cible",
                          "humidite_cible", "meteo_cible_manquante")),
     "meteo_decalee": (("pluie", "soleil", "chaud", "meteo_manquante"), ()),
-    "travaux": (("travaux",), ("travaux_500m",)),
     "travaux_fenetre": (("travaux",), ()),  # 2 km flag in the window only, as in the first model
-    "metro": ((), ("panne_metro_500m",)),
 }
 _BINARY_CONTEXT = {"ferie", "meteo_cible_manquante", "panne_metro_500m"}
 _LOG_CONTEXT = {"pluie_mm_cible", "travaux_500m"}
