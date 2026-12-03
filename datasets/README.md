@@ -242,6 +242,7 @@ Results go to `results/lstm/`:
 | `experiences.csv` | One row per run, plus the `persistance` (repeat the last hour) and `veille` (same hour the day before) baselines. |
 | `historiques.json` | Training and validation loss per epoch. |
 | `modeles/<model>_graine<seed>.pt` | Selected weights, configuration, and context scaler of each run. |
+| `etude-variables.csv` | Test scores of the earlier variable-group runs (5 and 10 epochs, no saved models), used by two charts. |
 
 The CSV has MAE and RMSE per target, the share of exact rounded predictions,
 the share within one trip, and the MAE on dry hours, rainy hours, the hours when
@@ -255,3 +256,30 @@ Current results (test split, mean of three seeds, departures):
 | `LSTM_initial` | 1.266 | 2.446 | 50.3% | 65.8% | 1.077 |
 | `B_prevision` | 1.204 | 2.336 | 51.6% | 67.0% | 1.013 |
 | Repeat last hour | 1.649 | 3.200 | 46.7% | 66.9% | 1.269 |
+
+## Charts
+
+```sh
+python3 make-figures.py --png
+```
+
+`make-figures.py` writes SVG charts (and PNG copies with `--png`) to
+`assets/lstm/`. It loads the saved models and runs them on the test split; it
+does not retrain anything. It takes under a minute on a GPU.
+
+| Chart | Content |
+| --- | --- |
+| `lstm-test-mae` | Test MAE for arrivals and departures. |
+| `lstm-test-accuracy`, `lstm-test-raw-within-1` | Share of exact rounded predictions and share within one trip. |
+| `lstm-training-log-mse`, `lstm-validation-log-mse` | Learning curves for each seed, and the validation mean with its min-max band. |
+| `lstm-validation-vs-test` | Best validation loss against test MAE, one point per run. |
+| `lstm-variable-groups` | Five-epoch runs adding one variable group at a time. Only target-hour weather gives a clear gain. |
+| `lstm-forecast-vs-exact-weather` | Ten-epoch runs: exact target-hour weather, which is not known in advance, against the simulated forecast. |
+| `lstm-mae-by-condition` | MAE on dry hours, rainy hours, rain starts, rain stops, and metro outages. |
+| `lstm-mae-by-hour` | Departure MAE by hour of day, with mean demand. |
+| `lstm-station-departures` | Actual and predicted departures at the busiest test station over four days. |
+
+The first six follow the RNN charts of the `rnn-optimise` branch. The
+variable-group and forecast charts read `results/lstm/etude-variables.csv`; they
+are skipped if the file is missing. On those two charts the MAE axis does not
+start at 0.
